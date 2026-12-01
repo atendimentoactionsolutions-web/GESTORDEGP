@@ -101,7 +101,7 @@
         </div>
         <div>
           <h2 class="text-sm font-bold text-amber-900">WhatsApp Desconectado</h2>
-          <p class="text-xs text-amber-700">Conecte o seu WhatsApp lendo o QR Code para carregar e gerenciar todos os seus grupos.</p>
+          <p id="disconnectedMessage" class="text-xs text-amber-700">Conecte o seu WhatsApp lendo o QR Code para carregar e gerenciar todos os seus grupos.</p>
         </div>
       </div>
       <button onclick="openQrModal()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition-all">
@@ -683,6 +683,11 @@
           <span class="text-xs">Gerando QR Code...</span>
         </div>
       </div>
+
+      <button onclick="forceNewQrCode()" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-sm">
+        <i class="fa-solid fa-qrcode mr-1.5"></i>
+        Gerar Novo QR Code
+      </button>
 
       <button onclick="importExtratorSession()" class="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-all">
         <i class="fa-solid fa-download mr-1.5"></i>

@@ -114,13 +114,18 @@ function updateStatusUI() {
     updateQrImage(conn.qrDataUrl);
   } else {
     dot.className = "w-2.5 h-2.5 rounded-full bg-rose-500";
-    text.textContent = "Desconectado";
-    text.className = "font-semibold text-rose-700";
+    text.textContent = conn.state === "connecting" ? "Conectando..." : "Desconectado";
+    text.className = conn.state === "connecting" ? "font-semibold text-amber-700" : "font-semibold text-rose-700";
 
     btnQr.classList.remove("hidden");
     btnQr.classList.add("flex");
     userMenu.classList.add("hidden");
     banner.classList.remove("hidden");
+
+    const disMsg = document.getElementById("disconnectedMessage");
+    if (disMsg) {
+      disMsg.textContent = conn.lastMessage || "Conecte o seu WhatsApp lendo o QR Code para carregar e gerenciar todos os seus grupos.";
+    }
   }
 }
 
@@ -139,7 +144,28 @@ function updateQrImage(url) {
 
 function openQrModal() {
   document.getElementById("qrModal").classList.remove("hidden");
-  if (state.connection.qrDataUrl) updateQrImage(state.connection.qrDataUrl);
+  if (state.connection.qrDataUrl) {
+    updateQrImage(state.connection.qrDataUrl);
+  } else if (state.connection.state === "disconnected") {
+    updateQrImage(null);
+    forceNewQrCode(true);
+  }
+}
+
+async function forceNewQrCode(silent = false) {
+  if (!silent) showToast("Gerando novo QR Code...", "info");
+  updateQrImage(null);
+  try {
+    const res = await fetch("/api/whatsapp/new-qr", { method: "POST" });
+    const data = await res.json();
+    if (data.ok) {
+      setTimeout(pollStatus, 1200);
+    } else if (!silent) {
+      showToast(data.error || "Não foi possível gerar novo QR Code.", "error");
+    }
+  } catch (e) {
+    if (!silent) showToast("Erro: " + e.message, "error");
+  }
 }
 
 function closeQrModal() {

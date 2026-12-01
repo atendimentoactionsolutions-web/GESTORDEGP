@@ -15,6 +15,7 @@ const {
   makeCacheableSignalKeyStore,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   Browsers,
 } = baileysModule;
 
@@ -31,6 +32,7 @@ let isStarting = false;
 let isSyncingGroups = false;
 let reconnectTimer = null;
 let consecutiveDisconnects = 0;
+let consecutive405Count = 0;
 let lastAutoAuditAt = 0;
 let lastAutoRadarScanAt = 0;
 let groupsStore = {}; // jid -> GroupMetadata
@@ -291,7 +293,7 @@ const SP_BAIRROS_RADAR = [
   ["Zona Sul", ["zona sul", "zs"]],
   ["Zona Norte", ["zona norte", "zn"]],
   ["Zona Oeste", ["zona oeste", "zo"]],
-  ["Centro de SP", ["centro sp", "centro de sp", "sé", "praça da sé", "metro se", "metrô sé", "república", "bela vista", "consolação", "bom retiro", "santa cecília", "liberdade", "cambuci", "brás", "bras", "pari"]],
+  ["Centro de SP", ["centro sp", "centro de sp", "praca da se", "metro se", "estacao se", "república", "bela vista", "consolação", "bom retiro", "santa cecília", "liberdade", "cambuci", "brás", "bras", "pari"]],
   ["Parelheiros / Marsilac", ["parelheiros", "marsilac"]],
   ["Grajaú", ["grajaú", "grajau"]],
   ["Interlagos / Socorro", ["interlagos", "socorro", "represa guarapiranga"]],
@@ -878,6 +880,26 @@ function scheduleReconnect(delayMs) {
   }, delayMs);
 }
 
+async function resolveWaVersion() {
+  try {
+    if (typeof fetchLatestWaWebVersion === "function") {
+      const res = await fetchLatestWaWebVersion({});
+      if (res?.version && Array.isArray(res.version)) {
+        return res.version;
+      }
+    }
+  } catch (e) {
+    console.warn("[Bridge] Aviso ao consultar fetchLatestWaWebVersion:", e.message);
+  }
+  try {
+    const res = await fetchLatestBaileysVersion();
+    if (res?.version && Array.isArray(res.version)) {
+      return res.version;
+    }
+  } catch (e) {}
+  return [2, 3000, 1056685290];
+}
+
 async function startWhatsApp() {
   if (isStarting) return;
   isStarting = true;
@@ -891,9 +913,8 @@ async function startWhatsApp() {
     scanLidMappingFiles(AUTH_DIR);
 
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-    const { version } = await fetchLatestBaileysVersion().catch(() => ({
-      version: [2, 3000, 1043857760],
-    }));
+    const version = await resolveWaVersion();
+    console.log(`[Bridge] Conectando com versão WA Web: ${version.join(".")}`);
 
     connectionStatus.state = "connecting";
     connectionStatus.lastMessage = "Conectando ao WhatsApp...";
@@ -1116,6 +1137,7 @@ async function startWhatsApp() {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
+        consecutive405Count = 0;
         connectionStatus.state = "qr";
         try {
           connectionStatus.qrDataUrl = await QRCode.toDataURL(qr, { width: 340, margin: 2 });
@@ -1128,6 +1150,7 @@ async function startWhatsApp() {
       if (connection === "open") {
         isStarting = false;
         consecutiveDisconnects = 0;
+        consecutive405Count = 0;
         connectionStatus.state = "connected";
         connectionStatus.qrDataUrl = null;
 
@@ -1168,13 +1191,31 @@ async function startWhatsApp() {
 
         const isLoggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
         const isConflict = statusCode === DisconnectReason.connectionReplaced || statusCode === 440 || (reason && String(reason).toLowerCase().includes("conflict"));
+        const isVersionOrSessionFailure = statusCode === 405;
 
         if (isLoggedOut) {
-          console.log("[Bridge] Sessão revogada no celular. Limpando credenciais para novo QR Code...");
+          consecutive405Count = 0;
+          console.log("[Bridge] Sessão revogada no celular. Limpando apenas credenciais de login para novo QR Code (mantendo cache de grupos e radar)...");
           try {
             fs.rmSync(AUTH_DIR, { recursive: true, force: true });
           } catch (e) {}
+          connectionStatus.lastMessage = "Sessão desconectada no celular. Gerando novo QR Code...";
           scheduleReconnect(2000);
+        } else if (isVersionOrSessionFailure) {
+          consecutive405Count++;
+          if (consecutive405Count >= 3) {
+            consecutive405Count = 0;
+            console.warn("[Bridge] Erro 405 persistente. Limpando credenciais de autenticação para gerar novo QR Code (grupos e radar preservados)...");
+            try {
+              fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+            } catch (e) {}
+            connectionStatus.lastMessage = "Sessão expirada (405). Gerando novo QR Code para reconectar...";
+            scheduleReconnect(1500);
+          } else {
+            console.warn(`[Bridge] Erro 405 (tentativa ${consecutive405Count}/3). Tentando reconectar com versão atualizada em 3s...`);
+            connectionStatus.lastMessage = "Atualizando conexão com o WhatsApp (405)...";
+            scheduleReconnect(3000);
+          }
         } else if (isConflict) {
           console.warn("[Bridge] Conflito detectado (440): Outra instância/dispositivo conectou com esta conta. Aguardando 45s para evitar disputa de conexão...");
           connectionStatus.lastMessage = "Aviso: Outra conexão ativa com este WhatsApp. Aguardando estabilização...";
@@ -1399,7 +1440,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  // 5. Logout & Limpeza de Sessão
+  // 5. Logout & Limpeza apenas da sessão de login (preserva cache de grupos, engajamento e radar)
   if (req.method === "POST" && url.pathname === "/logout") {
     try {
       if (reconnectTimer) {
@@ -1415,23 +1456,50 @@ const server = http.createServer(async (req, res) => {
         sock = null;
       }
       fs.rmSync(AUTH_DIR, { recursive: true, force: true });
-      groupsStore = {};
-      engagementStore = {};
-      viewerSets.clear();
-      saveGroupsCache(true);
-      saveEngagement(true);
+      consecutive405Count = 0;
+      consecutiveDisconnects = 0;
       connectionStatus = {
         state: "disconnected",
         qrDataUrl: null,
         user: null,
-        groupCount: 0,
+        groupCount: Object.keys(groupsStore).length,
         isSyncing: false,
-        lastSync: null,
+        lastSync: lastSyncTimestamp,
         lastError: null,
-        lastMessage: "Sessão desconectada.",
+        lastMessage: "Sessão desconectada. Gerando novo QR Code...",
       };
       scheduleReconnect(1000);
       res.end(JSON.stringify({ ok: true, message: "Desconectado com sucesso." }));
+    } catch (err) {
+      res.statusCode = 500;
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return;
+  }
+
+  // 5.1 Forçar geração de novo QR Code (preserva grupos, engajamento e radar)
+  if (req.method === "POST" && url.pathname === "/new-qr") {
+    try {
+      if (connectionStatus.state === "qr" && connectionStatus.qrDataUrl) {
+        res.end(JSON.stringify({ ok: true, state: "qr", message: "QR Code já está pronto." }));
+        return;
+      }
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      cleanupSocket();
+      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+      consecutive405Count = 0;
+      consecutiveDisconnects = 0;
+      connectionStatus.state = "connecting";
+      connectionStatus.qrDataUrl = null;
+      connectionStatus.user = null;
+      connectionStatus.lastError = null;
+      connectionStatus.lastMessage = "Gerando novo QR Code...";
+      isStarting = false;
+      startWhatsApp();
+      res.end(JSON.stringify({ ok: true, message: "Gerando novo QR Code..." }));
     } catch (err) {
       res.statusCode = 500;
       res.end(JSON.stringify({ ok: false, error: err.message }));

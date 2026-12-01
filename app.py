@@ -478,6 +478,26 @@ def logout_whatsapp():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 
+@app.route("/api/whatsapp/reconnect", methods=["POST"])
+def reconnect_whatsapp():
+    """Força reconexão do WhatsApp mantendo a sessão."""
+    try:
+        resp = requests.post(f"{BRIDGE_URL}/reconnect", timeout=10.0)
+        return jsonify(resp.json()), resp.status_code
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/api/whatsapp/new-qr", methods=["POST"])
+def new_qr_whatsapp():
+    """Gera um novo QR Code preservando cache de grupos e radar."""
+    try:
+        resp = requests.post(f"{BRIDGE_URL}/new-qr", timeout=10.0)
+        return jsonify(resp.json()), resp.status_code
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
 @app.route("/api/whatsapp/import-session", methods=["POST"])
 def import_session():
     """Importa sessão já autenticada do Extrator de Contatos."""
